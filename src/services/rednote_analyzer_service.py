@@ -2,7 +2,7 @@
 """
 RedNote (Xiaohongshu) AI Content Analyzer Service.
 
-Uses the project's configured LLM (via LiteLLM) to analyze a RED note and its
+Uses Google Gemini (primary) via LiteLLM to analyze a RED note and its
 comments. Produces a structured RedNoteAnalysis result.
 """
 
@@ -18,6 +18,15 @@ logger = logging.getLogger(__name__)
 
 _MAX_COMMENT_CHARS = 3000
 _MAX_BODY_CHARS = 2000
+
+# Gemini model options exposed to the UI
+GEMINI_MODELS = [
+    "gemini/gemini-2.0-flash",
+    "gemini/gemini-2.5-flash-preview-05-20",
+    "gemini/gemini-1.5-flash",
+    "gemini/gemini-1.5-pro",
+]
+GEMINI_MODEL_DEFAULT = GEMINI_MODELS[0]
 
 
 @dataclass
@@ -65,7 +74,8 @@ def _build_prompt(note: RedNoteContent) -> str:
     comment_block = _format_comments(note.comments)
     author_info = f"{note.author.nickname}" + (f" — {note.author.desc}" if note.author.desc else "")
 
-    return f"""You are an expert social media analyst. Analyze the following Xiaohongshu (小红书 / RED) note and its comments.
+    return f"""You are an expert social media analyst specializing in Chinese social media platforms. \
+Analyze the following Xiaohongshu (小红书 / RED) note and its comments.
 
 ---
 **Note ID**: {note.note_id}
@@ -80,93 +90,46 @@ def _build_prompt(note: RedNoteContent) -> str:
 {comment_block}
 ---
 
-Please provide a structured analysis in the following JSON format (respond ONLY with valid JSON, no markdown fences):
+Respond ONLY with valid JSON — no markdown fences, no extra text:
 
 {{
   "summary": "2-3 sentence summary of the note's content and purpose",
   "sentiment": "positive|neutral|negative|mixed",
   "sentiment_score": <float -1.0 to 1.0>,
   "key_themes": ["theme1", "theme2", ...],
-  "comment_patterns": "Describe patterns in the comments (tone, common reactions, questions asked, notable sentiment shifts)",
+  "comment_patterns": "Patterns in the comments: tone, common reactions, questions, sentiment shifts",
   "authenticity_signals": ["signal1", "signal2", ...],
   "target_audience": "Who this content is aimed at",
   "action_items": ["Insight or recommendation 1", "Insight or recommendation 2", ...]
 }}
 
 Guidelines:
-- authenticity_signals: note any signs of sponsored content, bot-like comments, organic engagement, or potential astroturfing
+- authenticity_signals: note signs of sponsored content, bot-like comments, organic engagement, or astroturfing
 - action_items: practical insights for content creators, marketers, or consumers
-- Be concise and factual; base analysis only on what is visible in the note and comments
+- Be factual; base analysis only on what is visible in the note and comments
 """
 
 
-def _call_llm(prompt: str) -> tuple[str, str]:
-    """Call the configured LLM. Returns (response_text, model_name)."""
-    try:
-        import litellm
+def _call_gemini(prompt: str, api_key: str, model: str) -> tuple[str, str]:
+    """Call Gemini via LiteLLM. Returns (response_text, model_name)."""
+    import litellm
 
-        # Try to use the project config if available
-        model = ""
-        api_key = None
-        api_base = None
+    litellm_model = model if model.startswith("gemini/") else f"gemini/{model}"
+    response = litellm.completion(
+        model=litellm_model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
+        api_key=api_key,
+    )
+    text = response.choices[0].message.content or ""
+    return text.strip(), litellm_model
 
-        try:
-            from src.config import get_config
-            cfg = get_config()
-            models = getattr(cfg, "litellm_model_list", [])
-            if models:
-                m = models[0]
-                model = m.get("litellm_params", {}).get("model", "")
-                api_key = m.get("litellm_params", {}).get("api_key")
-                api_base = m.get("litellm_params", {}).get("api_base")
-        except Exception:
-            pass
 
-        # Fallback: infer model from env
-        if not model:
-            if os.getenv("GEMINI_API_KEY"):
-                model = "gemini/gemini-2.0-flash"
-            elif os.getenv("DEEPSEEK_API_KEY"):
-                model = "deepseek/deepseek-chat"
-                api_key = os.getenv("DEEPSEEK_API_KEY")
-            elif os.getenv("ANTHROPIC_API_KEY"):
-                model = "anthropic/claude-haiku-4-5-20251001"
-                api_key = os.getenv("ANTHROPIC_API_KEY")
-            elif os.getenv("OPENAI_API_KEY"):
-                model = "gpt-4o-mini"
-                api_key = os.getenv("OPENAI_API_KEY")
-                api_base = os.getenv("OPENAI_BASE_URL") or None
-            elif os.getenv("AIHUBMIX_KEY"):
-                model = "gpt-4o-mini"
-                api_key = os.getenv("AIHUBMIX_KEY")
-                api_base = "https://aihubmix.com/v1"
-            elif os.getenv("ANSPIRE_API_KEYS"):
-                model = "openai/" + (os.getenv("ANSPIRE_LLM_MODEL") or "Doubao-Seed-2.0-lite")
-                api_key = os.getenv("ANSPIRE_API_KEYS", "").split(",")[0].strip()
-                api_base = os.getenv("ANSPIRE_LLM_BASE_URL") or "https://open-gateway.anspire.cn/v6"
-            else:
-                raise ValueError(
-                    "No LLM API key found. Set one of: GEMINI_API_KEY, DEEPSEEK_API_KEY, "
-                    "ANTHROPIC_API_KEY, OPENAI_API_KEY, AIHUBMIX_KEY, or ANSPIRE_API_KEYS."
-                )
-
-        kwargs: Dict[str, Any] = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.3,
-        }
-        if api_key:
-            kwargs["api_key"] = api_key
-        if api_base:
-            kwargs["api_base"] = api_base
-
-        response = litellm.completion(**kwargs)
-        text = response.choices[0].message.content or ""
-        return text.strip(), model
-
-    except Exception as exc:
-        logger.error("LLM call failed: %s", exc)
-        raise
+def _resolve_gemini_key(override: Optional[str] = None) -> str:
+    """Return the first non-empty Gemini key from override → env."""
+    if override and override.strip():
+        return override.strip()
+    return os.getenv("GEMINI_API_KEY", "").strip()
 
 
 def _parse_llm_response(text: str) -> Dict[str, Any]:
@@ -176,6 +139,7 @@ def _parse_llm_response(text: str) -> Dict[str, Any]:
         clean = clean.split("\n", 1)[-1]
         if clean.endswith("```"):
             clean = clean.rsplit("```", 1)[0]
+    clean = clean.strip()
     try:
         return json.loads(clean)
     except json.JSONDecodeError:
@@ -187,16 +151,30 @@ def _parse_llm_response(text: str) -> Dict[str, Any]:
 
 
 class RedNoteAnalyzerService:
-    """Analyze a Xiaohongshu note using the configured LLM."""
+    """Analyze a Xiaohongshu note using Google Gemini."""
+
+    def __init__(
+        self,
+        gemini_api_key: Optional[str] = None,
+        model: str = GEMINI_MODEL_DEFAULT,
+    ):
+        self.api_key = _resolve_gemini_key(gemini_api_key)
+        self.model = model
 
     def analyze(self, note: RedNoteContent) -> RedNoteAnalysis:
-        """Run AI analysis on a fetched RedNoteContent."""
+        """Run Gemini AI analysis on a fetched RedNoteContent."""
         result = RedNoteAnalysis()
+        if not self.api_key:
+            result.error = (
+                "Gemini API key is not set. Enter it in the sidebar or set GEMINI_API_KEY in .env."
+            )
+            return result
+
         try:
             prompt = _build_prompt(note)
-            raw_text, model = _call_llm(prompt)
+            raw_text, model_used = _call_gemini(prompt, self.api_key, self.model)
             result.raw_response = raw_text
-            result.model_used = model
+            result.model_used = model_used
 
             parsed = _parse_llm_response(raw_text)
             result.summary = str(parsed.get("summary", ""))
@@ -213,6 +191,6 @@ class RedNoteAnalyzerService:
 
         except Exception as exc:
             result.error = str(exc)
-            logger.error("RedNote analysis failed: %s", exc)
+            logger.error("RedNote Gemini analysis failed: %s", exc)
 
         return result

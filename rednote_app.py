@@ -5,19 +5,16 @@ RedNote (小红书) AI Content Analyzer — Streamlit App
 Usage:
     streamlit run rednote_app.py
 
-Required env vars (set in .env or sidebar):
-    RAPIDAPI_KEY   — RapidAPI subscription key (xiaohongshu-all-api)
-    At least one LLM key: GEMINI_API_KEY | DEEPSEEK_API_KEY | ANTHROPIC_API_KEY |
-                          OPENAI_API_KEY | AIHUBMIX_KEY | ANSPIRE_API_KEYS
+Required keys (enter in sidebar or set in .env):
+    RAPIDAPI_KEY    — RapidAPI key for xiaohongshu-all-api
+    GEMINI_API_KEY  — Google Gemini API key (https://aistudio.google.com)
 """
 
 import os
 import sys
 
-# Allow imports from project root
 sys.path.insert(0, os.path.dirname(__file__))
 
-# Load .env before anything else
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -36,95 +33,102 @@ st.set_page_config(
 # ── Sidebar ────────────────────────────────────────────────────────────────────
 
 with st.sidebar:
-    st.title("📕 RedNote AI")
-    st.caption("Analyze Xiaohongshu notes with AI")
+    st.title("📕 RedNote AI Analyzer")
+    st.caption("Powered by Xiaohongshu API + Google Gemini")
     st.divider()
 
     st.subheader("🔑 API Keys")
+
     rapidapi_key = st.text_input(
         "RapidAPI Key",
         value=os.getenv("RAPIDAPI_KEY", ""),
         type="password",
-        help="Your RapidAPI key for the xiaohongshu-all-api endpoint.",
+        placeholder="Enter your RapidAPI key",
+        help="RapidAPI key for xiaohongshu-all-api (dataapiman). "
+             "Get one at rapidapi.com/dataapiman/api/xiaohongshu-all-api",
     )
 
-    st.caption("**LLM key** (any one):")
-    llm_key_choice = st.selectbox(
-        "Provider",
-        ["Auto-detect from env", "Gemini", "DeepSeek", "Anthropic Claude",
-         "OpenAI / Compatible", "AIHubmix", "Anspire"],
-        index=0,
+    gemini_api_key = st.text_input(
+        "Gemini API Key",
+        value=os.getenv("GEMINI_API_KEY", ""),
+        type="password",
+        placeholder="Enter your Gemini API key",
+        help="Google AI Studio API key. Get one free at aistudio.google.com",
     )
-    llm_key_input = ""
-    llm_base_url = ""
-    if llm_key_choice != "Auto-detect from env":
-        llm_key_input = st.text_input(f"{llm_key_choice} API Key", type="password")
-        if llm_key_choice == "OpenAI / Compatible":
-            llm_base_url = st.text_input("Base URL (optional)", placeholder="https://api.openai.com/v1")
+
+    st.divider()
+    st.subheader("🤖 Gemini Model")
+    from src.services.rednote_analyzer_service import GEMINI_MODELS, GEMINI_MODEL_DEFAULT
+
+    gemini_model = st.selectbox(
+        "Model",
+        GEMINI_MODELS,
+        index=GEMINI_MODELS.index(GEMINI_MODEL_DEFAULT),
+        help="gemini-2.0-flash is fast and free-tier friendly. Use 1.5-pro for deeper analysis.",
+    )
 
     st.divider()
     st.subheader("⚙️ Options")
     fetch_comments = st.toggle("Fetch comments", value=True)
-    max_comment_pages = st.slider("Comment pages", 1, 5, 2, disabled=not fetch_comments)
+    max_comment_pages = st.slider(
+        "Comment pages to fetch", 1, 5, 2, disabled=not fetch_comments
+    )
+
     st.divider()
     st.markdown(
-        "API: [xiaohongshu-all-api](https://rapidapi.com/dataapiman/api/xiaohongshu-all-api) "
-        "on RapidAPI"
+        "📡 **Data**: [xiaohongshu-all-api](https://rapidapi.com/dataapiman/api/xiaohongshu-all-api)\n\n"
+        "🤖 **AI**: [Google AI Studio](https://aistudio.google.com)"
     )
 
 
-# ── Apply sidebar key overrides to env ────────────────────────────────────────
+# ── Apply sidebar keys to env so downstream code picks them up ─────────────────
 
-def _apply_key_override(choice: str, key: str, base: str) -> None:
-    mapping = {
-        "Gemini": "GEMINI_API_KEY",
-        "DeepSeek": "DEEPSEEK_API_KEY",
-        "Anthropic Claude": "ANTHROPIC_API_KEY",
-        "OpenAI / Compatible": "OPENAI_API_KEY",
-        "AIHubmix": "AIHUBMIX_KEY",
-        "Anspire": "ANSPIRE_API_KEYS",
-    }
-    if choice in mapping and key:
-        os.environ[mapping[choice]] = key
-    if choice == "OpenAI / Compatible" and base:
-        os.environ["OPENAI_BASE_URL"] = base
-    if rapidapi_key:
-        os.environ["RAPIDAPI_KEY"] = rapidapi_key
-
-
-_apply_key_override(llm_key_choice, llm_key_input, llm_base_url)
+if rapidapi_key:
+    os.environ["RAPIDAPI_KEY"] = rapidapi_key
+if gemini_api_key:
+    os.environ["GEMINI_API_KEY"] = gemini_api_key
 
 
 # ── Main area ──────────────────────────────────────────────────────────────────
 
 st.title("📕 RedNote AI Analyzer")
 st.markdown(
-    "Paste a Xiaohongshu (小红书) note URL or note ID below. "
-    "The app fetches the note content and comments via RapidAPI, then uses AI to analyze them."
+    "Paste a **Xiaohongshu (小红书)** note URL or note ID. "
+    "The app fetches the note and comments via RapidAPI, then uses **Gemini** to analyze them."
 )
+
+# Key status indicators
+col_r, col_g, col_spacer = st.columns([1, 1, 4])
+with col_r:
+    if rapidapi_key:
+        st.success("✅ RapidAPI key set")
+    else:
+        st.warning("⚠️ No RapidAPI key")
+with col_g:
+    if gemini_api_key:
+        st.success("✅ Gemini key set")
+    else:
+        st.warning("⚠️ No Gemini key")
+
+st.markdown("")
 
 col_input, col_btn = st.columns([5, 1])
 with col_input:
     note_input = st.text_input(
         "Note URL or ID",
-        placeholder="https://www.xiaohongshu.com/explore/abc123... or just the note ID",
+        placeholder="https://www.xiaohongshu.com/explore/abc123...  or just the note ID",
         label_visibility="collapsed",
     )
 with col_btn:
-    analyze_btn = st.button("Analyze", type="primary", use_container_width=True)
+    analyze_btn = st.button("Analyze ▶", type="primary", use_container_width=True)
 
 
-# ── Sentiment badge helper ─────────────────────────────────────────────────────
+# ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _sentiment_badge(sentiment: str, score: float) -> str:
-    icons = {
-        "positive": "🟢",
-        "neutral": "⚪",
-        "negative": "🔴",
-        "mixed": "🟡",
-    }
+    icons = {"positive": "🟢", "neutral": "⚪", "negative": "🔴", "mixed": "🟡"}
     icon = icons.get(sentiment.lower(), "❓")
-    score_str = f"{score:+.2f}" if score != 0 else ""
+    score_str = f"({score:+.2f})" if score != 0 else ""
     return f"{icon} **{sentiment.capitalize()}** {score_str}"
 
 
@@ -136,17 +140,20 @@ if "analysis" not in st.session_state:
     st.session_state.analysis = None
 
 
-# ── Fetch + analyze ────────────────────────────────────────────────────────────
+# ── Fetch + Analyze ────────────────────────────────────────────────────────────
 
 if analyze_btn and note_input.strip():
-    if not rapidapi_key and not os.getenv("RAPIDAPI_KEY"):
-        st.error("Please enter your RapidAPI key in the sidebar.")
+    if not rapidapi_key:
+        st.error("Please enter your **RapidAPI key** in the sidebar first.")
+        st.stop()
+    if not gemini_api_key:
+        st.error("Please enter your **Gemini API key** in the sidebar first.")
         st.stop()
 
-    with st.spinner("Fetching note from Xiaohongshu…"):
+    with st.spinner("📡 Fetching note from Xiaohongshu…"):
         try:
             from data_provider.rednote_fetcher import RedNoteFetcher
-            fetcher = RedNoteFetcher(api_key=rapidapi_key or os.getenv("RAPIDAPI_KEY"))
+            fetcher = RedNoteFetcher(api_key=rapidapi_key)
             if fetch_comments:
                 note = fetcher.get_note_with_comments(
                     note_input.strip(), max_comment_pages=max_comment_pages
@@ -156,32 +163,31 @@ if analyze_btn and note_input.strip():
             st.session_state.note = note
             st.session_state.analysis = None
         except Exception as exc:
-            st.error(f"Failed to fetch note: {exc}")
-            st.session_state.note = None
+            st.error(f"❌ Failed to fetch note: {exc}")
             st.stop()
 
-    with st.spinner("Running AI analysis…"):
+    with st.spinner(f"🤖 Analyzing with {gemini_model}…"):
         try:
             from src.services.rednote_analyzer_service import RedNoteAnalyzerService
-            svc = RedNoteAnalyzerService()
+            svc = RedNoteAnalyzerService(gemini_api_key=gemini_api_key, model=gemini_model)
             analysis = svc.analyze(st.session_state.note)
             st.session_state.analysis = analysis
             if analysis.error:
-                st.warning(f"AI analysis encountered an error: {analysis.error}")
+                st.warning(f"⚠️ AI analysis warning: {analysis.error}")
         except Exception as exc:
-            st.warning(f"AI analysis failed: {exc}")
+            st.warning(f"⚠️ AI analysis failed: {exc}")
 
 
-# ── Display results ────────────────────────────────────────────────────────────
+# ── Display ────────────────────────────────────────────────────────────────────
 
 note = st.session_state.note
 analysis = st.session_state.analysis
 
 if note is None:
-    st.info("Enter a Xiaohongshu note URL or ID above and click **Analyze**.")
+    st.info("👆 Enter a Xiaohongshu note URL or ID above and click **Analyze ▶**")
     st.stop()
 
-# ── Note overview ──────────────────────────────────────────────────────────────
+# ── Note content ───────────────────────────────────────────────────────────────
 
 st.divider()
 left, right = st.columns([3, 2])
@@ -189,26 +195,31 @@ left, right = st.columns([3, 2])
 with left:
     st.subheader(note.title or "(no title)")
     if note.author.nickname:
-        st.caption(f"by **{note.author.nickname}**" + (f" — {note.author.desc}" if note.author.desc else ""))
+        author_line = f"**{note.author.nickname}**"
+        if note.author.desc:
+            author_line += f" — {note.author.desc}"
+        st.caption(f"by {author_line}")
 
     if note.tags:
-        st.markdown(" ".join(f"`#{t}`" for t in note.tags))
+        st.markdown("  ".join(f"`#{t}`" for t in note.tags))
 
-    st.markdown(note.desc or "(no description)")
+    st.markdown(note.desc or "*(no description)*")
 
     if note.url:
-        st.markdown(f"[Open on Xiaohongshu ↗]({note.url})")
+        st.markdown(f"[🔗 Open on Xiaohongshu]({note.url})")
 
 with right:
-    # Images
     if note.images:
         cols = st.columns(min(len(note.images), 3))
         for i, img in enumerate(note.images[:6]):
             if img.url:
                 with cols[i % 3]:
-                    st.image(img.url, use_container_width=True)
+                    try:
+                        st.image(img.url, use_container_width=True)
+                    except Exception:
+                        pass
 
-# Engagement stats
+# Engagement metrics
 st.markdown("")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("❤️ Likes", f"{note.likes:,}")
@@ -216,70 +227,84 @@ m2.metric("⭐ Collects", f"{note.collects:,}")
 m3.metric("💬 Comments", f"{note.comments_count:,}")
 m4.metric("↗ Shares", f"{note.shares:,}")
 
+
 # ── AI Analysis ───────────────────────────────────────────────────────────────
 
 if analysis:
     st.divider()
-    st.subheader("🤖 AI Analysis")
+    st.subheader("🤖 Gemini Analysis")
     if analysis.model_used:
         st.caption(f"Model: `{analysis.model_used}`")
 
     if analysis.error and not analysis.summary:
         st.error(f"Analysis failed: {analysis.error}")
     else:
-        # Summary + sentiment
-        col_s, col_sent = st.columns([3, 1])
-        with col_s:
-            st.markdown("**Summary**")
+        # Summary + sentiment side by side
+        col_sum, col_sent = st.columns([3, 1])
+        with col_sum:
+            st.markdown("**📝 Summary**")
             st.markdown(analysis.summary or "—")
         with col_sent:
-            st.markdown("**Sentiment**")
+            st.markdown("**💬 Sentiment**")
             if analysis.sentiment:
                 st.markdown(_sentiment_badge(analysis.sentiment, analysis.sentiment_score))
+            # Sentiment score bar
+            if analysis.sentiment_score != 0:
+                # Map -1..1 to 0..1 for progress bar
+                st.progress((analysis.sentiment_score + 1) / 2)
 
-        # Themes
+        st.markdown("")
+
+        # Key themes
         if analysis.key_themes:
-            st.markdown("**Key Themes**")
+            st.markdown("**🏷️ Key Themes**")
             st.markdown("  ".join(f"`{t}`" for t in analysis.key_themes))
 
         # Target audience
         if analysis.target_audience:
-            st.markdown(f"**Target Audience**: {analysis.target_audience}")
+            st.markdown(f"**👥 Target Audience**: {analysis.target_audience}")
 
-        # Comment patterns
-        if analysis.comment_patterns:
-            with st.expander("💬 Comment Patterns"):
-                st.markdown(analysis.comment_patterns)
+        st.markdown("")
+        col_a, col_b = st.columns(2)
 
-        # Authenticity signals
-        if analysis.authenticity_signals:
-            with st.expander("🔍 Authenticity Signals"):
-                for sig in analysis.authenticity_signals:
-                    st.markdown(f"- {sig}")
+        with col_a:
+            if analysis.comment_patterns:
+                with st.expander("💬 Comment Patterns", expanded=True):
+                    st.markdown(analysis.comment_patterns)
 
-        # Action items
-        if analysis.action_items:
-            with st.expander("✅ Action Items / Insights"):
-                for item in analysis.action_items:
-                    st.markdown(f"- {item}")
+            if analysis.authenticity_signals:
+                with st.expander("🔍 Authenticity Signals", expanded=True):
+                    for sig in analysis.authenticity_signals:
+                        st.markdown(f"- {sig}")
+
+        with col_b:
+            if analysis.action_items:
+                with st.expander("✅ Action Items / Insights", expanded=True):
+                    for item in analysis.action_items:
+                        st.markdown(f"- {item}")
+
 
 # ── Raw comments ──────────────────────────────────────────────────────────────
 
 if note.comments:
     st.divider()
-    with st.expander(f"💬 Comments ({len(note.comments)} fetched)"):
+    with st.expander(f"💬 Raw Comments ({len(note.comments)} fetched)"):
         for c in note.comments:
-            with st.container():
-                st.markdown(f"**{c.author or 'Anonymous'}**" + (f" 👍{c.likes}" if c.likes else ""))
-                st.markdown(c.content or "*(empty)*")
-                for sub in c.sub_comments:
-                    st.markdown(
-                        f"&nbsp;&nbsp;&nbsp;&nbsp;↳ **{sub.author or '—'}**: {sub.content}",
-                        unsafe_allow_html=True,
-                    )
-                st.markdown("---")
+            st.markdown(
+                f"**{c.author or 'Anonymous'}**"
+                + (f" &nbsp;👍 {c.likes}" if c.likes else ""),
+                unsafe_allow_html=True,
+            )
+            st.markdown(c.content or "*(empty)*")
+            for sub in c.sub_comments:
+                st.markdown(
+                    f"&nbsp;&nbsp;&nbsp;&nbsp;↳ **{sub.author or '—'}**: {sub.content}",
+                    unsafe_allow_html=True,
+                )
+            st.markdown("---")
 
-# ── Raw API response (debug) ───────────────────────────────────────────────────
+
+# ── Debug ──────────────────────────────────────────────────────────────────────
 
 with st.expander("🛠 Raw API response (debug)"):
     import json as _json
